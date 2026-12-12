@@ -22,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.autotapper.plugin.Capability
+import com.example.autotapper.plugin.PluginStepType
 import com.example.autotapper.runtime.InstallResult
 import com.example.autotapper.runtime.InstalledRecord
 import com.example.autotapper.runtime.PluginManager
@@ -39,6 +40,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import org.json.JSONObject
 
 /**
  * 插件面板（M2）：列表 + 分段筛选 + 详情（同 Activity 内的第二屏）+ 仓库/本地文件安装。
@@ -82,6 +84,34 @@ class PluginPanelActivity : AppCompatActivity() {
 
     /** 有动作在跑（安装/卸载/启停）时挡住重复点击。 */
     private var actionRunning = false
+
+    /** 正在等哪个插件的设置页回包；回调里靠它定位。 */
+    private var settingsPluginId: String? = null
+
+    /**
+     * 插件设置页（[PluginStepEditorActivity]）的回包。
+     *
+     * 必须作为字段初始化注册（registerForActivityResult 只能在 onCreate 之前注册一次），
+     * 和上面的 openJar 同一做法。RESULT_OK 带回来的是完整的设置 JSON，
+     * 这里把它落到该插件私有 prefs 的 "settings" 键上——这才是"设置真的能保存"。
+     */
+    private val settingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pluginId = settingsPluginId
+        settingsPluginId = null
+        if (pluginId == null || isFinishing || isDestroyed) {
+            return@registerForActivityResult
+        }
+        if (result.resultCode != RESULT_OK) {
+            return@registerForActivityResult
+        }
+        val text = result.data?.getStringExtra(PluginStepEditorActivity.EXTRA_PLUGIN_CONFIG)
+        if (text.isNullOrBlank()) {
+            return@registerForActivityResult
+        }
+        savePluginSettings(pluginId, text)
+    }
 
     private val listener = object : PluginManager.Listener {
         override fun onPluginsChanged() {
@@ -602,14 +632,35 @@ class PluginPanelActivity : AppCompatActivity() {
         }
 
         if (installed) {
-            // 预览设置页：宿主用插件声明的 ScreenSpec 现画表单，用户装之前就能看清"这个插件能配什么"。
-            // 找不到可用的步骤类型时就整块不出现，不给一个点开是白屏的按钮。
-            val stepTypes = runCatching { PluginRegistry.stepTypesOf(id) }.getOrDefault(emptyList())
-            if (stepTypes.isNotEmpty()) {
-                val preview = actionButton(getString(R.string.pp_preview_spec), primary = false) {
-                    openSpecPreview(stepTypes.first().typeId)
-                }
-                detailContainer.addView(preview, matchWrap(Ef.dp(this, 10)))
+            // 装好之后真正的两条出路：「在规则里使用这个插件」与「插件设置」。
+            // 停用 / 装载失败 / 没有步骤类型时按钮仍然在（用户能看清这里有入口），
+            // 只是变灰，点开先说清楚为什么用不了——不把人带进空白页或演示页。
+            val record = pm.installed().firstOrNull { it.id == id }
+            val enabled = record?.enabled == true
+            val stepTypes = if (enabled) safeStepTypes(id) else emptyList()
+            val blocked = blockedReason(id, enabled, stepTypes)
+
+            // 两个入口各占一行：文案「在规则里使用这个插件」在 320dp 的小屏上放进
+            // 半行会被切角裁掉，而这两个按钮是这个页面最该被点到的两个
+            val use = actionButton(getString(R.string.pp_action_use), primary = true) {
+                if (blocked != null) showBlockedReason(blocked) else openRulesForPlugin(id)
+            }
+            if (blocked != null) {
+                use.alpha = 0.55f
+            }
+            detailContainer.addView(use, matchWrap(Ef.dp(this, 10)))
+
+            val settings = actionButton(getString(R.string.pp_action_settings), primary = false) {
+                if (blocked != null) showBlockedReason(blocked) else openPluginSettings(id)
+            }
+            if (blocked != null) {
+                settings.alpha = 0.55f
+            }
+            detailContainer.addView(settings, matchWrap(Ef.dp(this, 10)))
+
+            if (blocked == null) {
+                // 一句说明：这里改的是插件自己的设置，新建步骤时会当成默认配置
+                addBody(getString(R.string.pp_settings_hint))
             }
         }
 
@@ -624,15 +675,108 @@ class PluginPanelActivity : AppCompatActivity() {
         }
     }
 
-    /** 打开步骤编辑器预览插件的设置页；插件没装载（例如刚被停用）时给一句人话提示。 */
-    private fun openSpecPreview(typeId: String) {
+    /** 某个插件能提供的步骤类型；插件抛异常就当没有，不让异常冒到界面上。 */
+    private fun safeStepTypes(id: String): List<PluginStepType> =
+        runCatching { PluginRegistry.stepTypesOf(id) }.getOrDefault(emptyList())
+
+    /**
+     * 「使用 / 设置」为什么用不了：停用、装载失败、没有步骤类型各给一句人话。
+     * 返回 null 表示两个入口都可用。
+     */
+    private fun blockedReason(
+        id: String,
+        enabled: Boolean,
+        stepTypes: List<PluginStepType>
+    ): String? {
+        // 装载失败优先说：启停状态是结果，装载失败才是原因，用户要知道的是原因。
+        // （装载失败的插件不会停在"启用"状态，所以这里不会和下面的"先启用"打起来）
+        val loadError = pm.loadError(id)
+        if (loadError != null) {
+            return getString(R.string.pp_use_load_error, loadError)
+        }
+        if (!enabled) {
+            return getString(R.string.pp_need_enable)
+        }
+        if (stepTypes.isEmpty()) {
+            return getString(R.string.pp_use_no_step_types)
+        }
+        return null
+    }
+
+    /** 点不开时把原因写进对话框：白底，不用红色（红色只给删除）。 */
+    private fun showBlockedReason(reason: String) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        runCatching {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.pp_use_blocked_title)
+                .setMessage(reason)
+                .setPositiveButton(R.string.pp_ok, null)
+                .show()
+        }.onFailure { t -> LogBus.warn("显示插件不可用提示失败：" + describe(t)) }
+    }
+
+    /**
+     * 在规则里使用这个插件：只把插件 id 交给 [RulesActivity]，
+     * 由它决定落在哪条规则的步骤屏、并自动弹出「加一步」（列表只列这个插件）。
+     */
+    private fun openRulesForPlugin(id: String) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
         runCatching {
             startActivity(
-                Intent(this, PluginStepEditorActivity::class.java)
-                    .putExtra(PluginStepEditorActivity.EXTRA_SPEC_CLASS, typeId)
+                Intent(this, RulesActivity::class.java).putExtra(RulesActivity.EXTRA_PLUGIN_ID, id)
             )
-        }.onFailure {
-            Toast.makeText(this, R.string.pp_preview_failed, Toast.LENGTH_SHORT).show()
+        }.onFailure { t ->
+            LogBus.warn("打开规则页失败：" + describe(t))
+            toast(getString(R.string.pp_use_open_failed))
+        }
+    }
+
+    /**
+     * 插件设置：宿主按插件声明的 ScreenSpec 现画表单，保存后回到这里落盘。
+     *
+     * spec_class 用 "<pluginId>|<typeId>"（PluginStepEditorActivity.loadSpec 认这种写法）：
+     * 拿不到步骤类型就不开页——编辑器找不到 spec 会退回演示表单，那等于给用户看假设置。
+     */
+    private fun openPluginSettings(id: String) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        val firstType = safeStepTypes(id).firstOrNull()
+        if (firstType == null) {
+            showBlockedReason(getString(R.string.pp_use_no_step_types))
+            return
+        }
+        // 带上已保存的设置：编辑器用 EXTRA_PLUGIN_CONFIG 里的值填表，不会把上次的改动冲掉
+        val existing = runCatching { pm.settingsOf(id).toString() }.getOrDefault("{}")
+        val intent = Intent(this, PluginStepEditorActivity::class.java)
+            .putExtra(PluginStepEditorActivity.EXTRA_SPEC_CLASS, id + "|" + firstType.typeId)
+            .putExtra(PluginStepEditorActivity.EXTRA_PLUGIN_CONFIG, existing)
+            .putExtra(PluginStepEditorActivity.EXTRA_SETTINGS_MODE, true)
+        settingsPluginId = id
+        runCatching { settingsLauncher.launch(intent) }.onFailure { t ->
+            settingsPluginId = null
+            LogBus.warn("打开插件设置页失败：" + describe(t))
+            toast(getString(R.string.pp_settings_open_failed))
+        }
+    }
+
+    /** 设置页回包落盘：写盘在 PluginManager 的 IO 协程里，这里只把结果说给用户听。 */
+    private fun savePluginSettings(id: String, text: String) {
+        val json = runCatching { JSONObject(text) }.getOrElse { t ->
+            LogBus.warn("插件 " + id + " 的设置不是合法 JSON：" + describe(t))
+            toast(getString(R.string.pp_settings_save_failed))
+            return
+        }
+        pm.saveSettings(id, json) { ok ->
+            if (isFinishing || isDestroyed) {
+                return@saveSettings
+            }
+            toast(getString(if (ok) R.string.pp_settings_saved else R.string.pp_settings_save_failed))
+            renderDetail()
         }
     }
 

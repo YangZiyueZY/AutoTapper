@@ -95,6 +95,15 @@ class RulesActivity : AppCompatActivity() {
     /** 试跑进行中：挡住连点，避免两次注入叠在一起。 */
     private var running = false
 
+    /**
+     * 从插件面板「在规则里使用这个插件」进来时带的插件 id（[EXTRA_PLUGIN_ID]）。
+     * 非空时「加一步」只列这个插件的步骤类型 + 基础点击；离开步骤屏就清掉。
+     */
+    private var addStepPluginFilter: String? = null
+
+    /** 进场后要自动弹出的「加一步」；等步骤屏画完再弹，免得对话框盖在还没就位的列表上。 */
+    private var pendingAddStep = false
+
     /** 回收站对话框；恢复 / 彻底删除之后要把它收起来重算。 */
     private var trashDialog: AlertDialog? = null
 
@@ -160,11 +169,20 @@ class RulesActivity : AppCompatActivity() {
 
         stepRuleId = savedInstanceState?.getString(KEY_STEP_RULE_ID)
         editingStepId = savedInstanceState?.getString(KEY_EDITING_STEP)
+        addStepPluginFilter = savedInstanceState?.getString(KEY_STEP_FILTER)
+            ?.trim()?.takeIf { it.isNotEmpty() }
 
         setupCommandButton()
         setupTrashBar()
         setupBackRow()
         setupScreens()
+
+        // 「在规则里使用这个插件」进来的人：先把人送到步骤屏（搭好界面之后再动数据，
+        // 否则 renderSteps 会碰到还没 findViewById 的控件）
+        // 入口意图只在首次创建时消费：旋转重建时 intent 还在，但人已经站在步骤屏上了
+        if (savedInstanceState == null) {
+            applyPluginEntryIntent()
+        }
 
         // 返回键：步骤屏 → 规则列表，再按一次才退出
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -191,6 +209,7 @@ class RulesActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_STEP_RULE_ID, stepRuleId)
         outState.putString(KEY_EDITING_STEP, editingStepId)
+        outState.putString(KEY_STEP_FILTER, addStepPluginFilter)
     }
 
     override fun onDestroy() {
@@ -299,7 +318,12 @@ class RulesActivity : AppCompatActivity() {
         )
 
         ruleAdapter = RuleListAdapter(
-            onRowClick = { row -> enterRule(row.id) },
+            // 从列表里点进一条规则是普通导航：把「只列某个插件」的过滤清掉，
+            // 否则用户下一次「加一步」会莫名其妙只剩一个插件的步骤
+            onRowClick = { row ->
+                addStepPluginFilter = null
+                enterRule(row.id)
+            },
             onRowActions = { row -> showRuleActions(row) }
         )
         rvRules.layoutManager = LinearLayoutManager(this)
@@ -392,6 +416,16 @@ class RulesActivity : AppCompatActivity() {
         if (empty) {
             stepHatchView.setMessage(getString(R.string.rules_steps_empty))
         }
+
+        // 插件面板进来的：这一帧画完再弹「加一步」，对话框贴在已经就位的步骤屏上
+        if (pendingAddStep) {
+            pendingAddStep = false
+            rvSteps.post {
+                if (!isFinishing && !isDestroyed) {
+                    showAddStepDialog()
+                }
+            }
+        }
     }
 
     private fun metaText(rule: Rule): String =
@@ -464,6 +498,9 @@ class RulesActivity : AppCompatActivity() {
     private fun showRules() {
         stepRuleId = null
         editingStepId = null
+        // 过滤属于「这一次从插件面板过来的会话」，回到规则列表就算结束
+        addStepPluginFilter = null
+        pendingAddStep = false
         render()
     }
 
@@ -472,6 +509,44 @@ class RulesActivity : AppCompatActivity() {
         runCatching { RuleStore.setCurrent(this, id) }
         stepRuleId = id
         render()
+    }
+
+    /**
+     * 插件面板「在规则里使用这个插件」（[EXTRA_PLUGIN_ID]）的进场处理：
+     *
+     * - 有当前规则：直接进它的步骤屏，并自动弹出「加一步」（列表只列这个插件 + 基础点击）；
+     * - 一条规则都没有：白底对话框说清楚"先建一条规则"，并就地给「新建」按钮，
+     *   新建完自动进这条规则 + 弹出「加一步」——路径不断在半路。
+     *
+     * 意图只消费一次（[Intent.removeExtra]），旋转重建不会再弹一遍。
+     */
+    private fun applyPluginEntryIntent() {
+        val pluginId = intent?.getStringExtra(EXTRA_PLUGIN_ID)?.trim().orEmpty()
+        if (pluginId.isEmpty()) {
+            return
+        }
+        runCatching { intent?.removeExtra(EXTRA_PLUGIN_ID) }
+
+        val currentId = runCatching { RuleStore.currentRule(this)?.id }.getOrNull()
+        if (currentId == null) {
+            // 没有规则就没有"往里加一步"这回事，先把下一步说清楚
+            AlertDialog.Builder(this)
+                .setTitle(R.string.rules_plugin_need_rule_title)
+                .setMessage(R.string.rules_plugin_need_rule_body)
+                .setPositiveButton(R.string.rules_action_new) { _, _ -> showNewRuleDialog() }
+                .setNegativeButton(R.string.rules_dialog_cancel, null)
+                .setOnDismissListener { render() }
+                .show()
+            return
+        }
+        addStepPluginFilter = pluginId
+        pendingAddStep = true
+        runCatching { RuleStore.setCurrent(this, currentId) }
+        stepRuleId = currentId
+        val ruleName = loadRule(currentId)?.name.orEmpty()
+        if (ruleName.isNotBlank()) {
+            toast(getString(R.string.rules_plugin_entered, ruleName))
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -540,6 +615,13 @@ class RulesActivity : AppCompatActivity() {
             runCatching { RuleStore.setCurrent(this, rule.id) }
         }
         toast(getString(R.string.rules_created, name))
+        if (addStepPluginFilter != null) {
+            // 从「在规则里使用这个插件」转过来的：新建完直接进这条规则并弹出「加一步」，
+            // 否则用户还得自己去列表里认出刚建的那条，路径就断在这里了
+            pendingAddStep = true
+            enterRule(rule.id)
+            return
+        }
         render()
     }
 
@@ -756,11 +838,34 @@ class RulesActivity : AppCompatActivity() {
     // 加一步
     // -----------------------------------------------------------------------
 
+    /**
+     * 「加一步」的候选列表。
+     *
+     * [addStepPluginFilter] 为空时就是原来的全量列表（基础点击 + 所有插件步骤）；
+     * 从插件面板「在规则里使用这个插件」过来时只列这个插件的步骤类型 + 基础点击，
+     * 免得用户还要在几十个步骤里自己找。
+     */
     private fun showAddStepDialog() {
         if (isFinishing || isDestroyed) {
             return
         }
-        val pluginTypes = runCatching { PluginRegistry.allStepTypes() }.getOrDefault(emptyList())
+        val filter = addStepPluginFilter
+        val allTypes = runCatching { PluginRegistry.allStepTypes() }.getOrDefault(emptyList())
+        val pluginTypes = if (filter == null) {
+            allTypes
+        } else {
+            allTypes.filter { entry -> entry.first == filter }
+        }
+        // 过滤后一个都不剩（插件被停用 / 装载失败 / 已被卸载）：如实说清楚原因，
+        // 不给一个只剩「基础点击」的假选项，那等于在骗用户"这个插件没有步骤"
+        if (filter != null && pluginTypes.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.rules_pick_step_title)
+                .setMessage(R.string.rules_plugin_unavailable)
+                .setPositiveButton(R.string.rules_dialog_ok, null)
+                .show()
+            return
+        }
         val labels = ArrayList<String>(pluginTypes.size + 1)
         labels.add(getString(R.string.rules_pick_core))
         pluginTypes.forEach { (_, pluginName, type) ->
@@ -768,8 +873,14 @@ class RulesActivity : AppCompatActivity() {
                 .ifBlank { type.typeId }
             labels.add(getString(R.string.rules_pick_plugin, pluginName, typeName))
         }
+        // 标题带插件名：过滤状态下一眼能看出"这次是在给哪个插件选步骤"
+        val title = if (filter == null) {
+            getString(R.string.rules_pick_step_title)
+        } else {
+            getString(R.string.rules_pick_step_title_plugin, pluginTypes.first().second)
+        }
         AlertDialog.Builder(this)
-            .setTitle(R.string.rules_pick_step_title)
+            .setTitle(title)
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which == 0) {
                     addCoreStep()
@@ -794,14 +905,14 @@ class RulesActivity : AppCompatActivity() {
         }
     }
 
-    /** 新建插件步骤：先落盘再开编辑器，用户取消也不会丢掉刚加的那一步（保留 defaultConfig）。 */
+    /**
+     * 新建插件步骤：先落盘再开编辑器，用户取消也不会丢掉刚加的那一步（保留初始配置）。
+     * 初始配置 = [PluginStepType.defaultConfig] + 插件面板里存过的「插件设置」。
+     */
     private fun addPluginStep(pluginId: String, pluginName: String, type: PluginStepType) {
         val id = stepRuleId ?: return
         val rule = loadRule(id) ?: return
-        val config = runCatching { type.defaultConfig() }.getOrElse { t ->
-            LogBus.warn("插件 " + pluginName + " 的 defaultConfig() 抛异常：" + describe(t))
-            JSONObject()
-        }
+        val config = pluginStepConfig(pluginId, pluginName, type)
         val step = PluginStep(
             id = UUID.randomUUID().toString(),
             pluginId = pluginId,
@@ -816,6 +927,50 @@ class RulesActivity : AppCompatActivity() {
         render()
         editingStepId = step.id
         launchEditor(type.typeId, runCatching { config.toString() }.getOrDefault("{}"))
+    }
+
+    /**
+     * 新步骤的初始配置：先取插件自己的 [PluginStepType.defaultConfig]，
+     * 再用插件面板里保存的「插件设置」覆盖同名 key（只合并一层）。
+     *
+     * 只影响**新建**步骤：规则里已经存在的步骤配置一个字都不动——
+     * 改设置不该悄悄改写用户调好的老步骤。
+     */
+    private fun pluginStepConfig(
+        pluginId: String,
+        pluginName: String,
+        type: PluginStepType
+    ): JSONObject {
+        val config = runCatching { type.defaultConfig() }.getOrElse { t ->
+            LogBus.warn("插件 " + pluginName + " 的 defaultConfig() 抛异常：" + describe(t))
+            JSONObject()
+        }
+        // 读插件设置失败不算错：界面侧取不到就当没有设置，按 defaultConfig 走
+        val saved = runCatching { PluginManager.get(this).settingsOf(pluginId) }.getOrNull()
+        if (saved != null && saved.length() > 0) {
+            runCatching { mergeOneLevel(config, saved) }.onFailure { t ->
+                LogBus.warn("插件 " + pluginName + " 的设置合并到默认配置失败：" + describe(t))
+            }
+        }
+        return config
+    }
+
+    /**
+     * 把 [settings] 的键盖到 [target] 上：一层，不做递归。
+     *
+     * 同名 key 覆盖成设置里的值；设置里有、默认配置里没有的 key 也带上——
+     * 那是用户在插件设置页里填的，丢掉才是 bug。值为 null 的键跳过（JSONObject 里 null 等于删键）。
+     */
+    private fun mergeOneLevel(target: JSONObject, settings: JSONObject) {
+        val keys = settings.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = runCatching { settings.get(key) }.getOrNull() ?: continue
+            if (value == JSONObject.NULL) {
+                continue
+            }
+            target.put(key, value)
+        }
     }
 
     private fun appendStep(step: Step) {
@@ -1254,8 +1409,18 @@ class RulesActivity : AppCompatActivity() {
 
     companion object {
 
+        /**
+         * 插件面板「在规则里使用这个插件」带过来的插件 id。
+         * 收到后直接进当前规则的步骤屏，并只列这个插件的步骤类型（+ 基础点击）。
+         */
+        const val EXTRA_PLUGIN_ID = "plugin_id"
+
         private const val KEY_STEP_RULE_ID = "step_rule_id"
         private const val KEY_EDITING_STEP = "editing_step_id"
+
+        /** 旋转重建时把「只列某个插件」的过滤一起留住。 */
+        private const val KEY_STEP_FILTER = "step_filter_plugin_id"
+
         private const val CORE_TAP_TIMEOUT_MS = 5_000L
         private const val TAP_DURATION_MIN = 10L
         private const val TAP_DURATION_MAX = 2_000L

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 平板档（smallest width >= 600dp）：控制器整体放大约 1.15x，窄条与读数板同步变宽，比例不变。 -->
+    <!-- 平板档（可用宽度 >= 600dp）：控制器整体放大约 1.15x，窄条与读数板同步变宽，比例不变。 -->
     <dimen name="console_rail_width">54dp</dimen>
-    <dimen name="console_tab_width">46dp</dimen>
-    <dimen name="console_tab_height">62dp</dimen>
+    <dimen name="console_tab_width">50dp</dimen>
+    <dimen name="console_tab_height">74dp</dimen>
+    <!-- 箭头区跟着标签同比放大：50/44 与 30/26 与手机档是同一个比例 -->
+    <dimen name="console_tab_arrow_height">30dp</dimen>
     <dimen name="console_info_width">116dp</dimen>
     <dimen name="console_header_height">60dp</dimen>
     <dimen name="console_cell_height">48dp</dimen>

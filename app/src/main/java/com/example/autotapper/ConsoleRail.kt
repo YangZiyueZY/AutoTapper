@@ -33,11 +33,13 @@ interface ConsoleActions {
 
 /**
  * 贴边悬浮控制台：一条窄竖条 + 一个收起后的小标签 + 一块读数面板。
- * 尺寸全部来自 dimens_console（values / values-sw600dp / values-w840dp：手机 46/40×54/96dp，平板与大屏等比放大）。
+ * 尺寸全部来自 dimens_console（values / values-w600dp / values-w840dp：手机 46 / 44×64 / 96dp，平板与大屏等比放大）。
  *
  * 设计目标是最小占用、最大信息密度：
  * - 竖条只有一列，每格 = 图标 + 竖排两字标签（与参考录屏同一种「图标 + 竖排中文」的压缩方式）；
  * - 读数面板单独一扇窗口，按「详情」展开/收起，平时完全不占地方；
+ * - 收起后的小标签是上下两个可点区：主区（点位数 + 运行态图标）单击就能起停连点，
+ *   下方箭头区保持「点一下就展开」的老习惯；手势判定在 OverlayService 里，这里只管画；
  * - 所有控件都是在服务启动时建好、之后只改状态，收起/展开不会新建窗口。
  */
 class ConsoleRail(
@@ -66,10 +68,12 @@ class ConsoleRail(
         setPadding(0, sdp(4f), 0, sdp(4f))
     }
 
-    /** 收起后的贴边小标签。 */
+    /**
+     * 收起后的贴边小标签：只是一块底板，可点的是里面的两个子区。
+     * 它自己不设 clickable / contentDescription，否则 TalkBack 会多停一次「无名按钮」。
+     */
     val tabView: FrameLayout = FrameLayout(context).apply {
         background = Ef.cutBackground(context, R.color.ef_panel, R.color.ef_ink, cutDp = 8f * scale)
-        isClickable = true
     }
 
     /** 读数面板：状态 / 间隔 / 时长 / 轮数。 */
@@ -91,8 +95,20 @@ class ConsoleRail(
     private val collapseCell: RailCell
     private val closeCell: RailCell
 
+    /**
+     * 折叠标签的两个可点区（手势由 OverlayService 挂：单击 / 长按 / 拖动必须和贴边拖动一起判，
+     * 这里只负责建视图与渲染状态）。
+     * 主区 = 点位数 + 运行态图标，单击切换连点、长按展开。
+     */
+    val tabMainZone: LinearLayout
+
+    /** 箭头区：单击展开控制器。 */
+    val tabArrowZone: FrameLayout
+
     private val tabCount: TextView
     private val tabChevron: ImageView
+    /** 折叠态的播放 / 暂停图标：运行中换成暂停，让人一眼看出「现在点一下是停」。 */
+    private val tabRunIcon: ImageView
 
     private val infoValues = mutableMapOf<Int, TextView>()
 
@@ -158,7 +174,7 @@ class ConsoleRail(
             railView.addView(it.view)
         }
 
-        // ---- 收起态小标签：点位数量 + 展开箭头 ----
+        // ---- 收起态小标签：上「主区」+ 下「箭头区」，两个可点区各管一件事 ----
         tabCount = TextView(context).apply {
             textSize = ssp(13f)
             gravity = Gravity.CENTER
@@ -168,30 +184,69 @@ class ConsoleRail(
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
                 fontFeatureSettings = "tnum"
             }
+            // 数字不单独成为无障碍节点：整块主区就是那一个「开始/停止连点」按钮
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        tabRunIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_overlay_play)
+            setColorFilter(Ef.color(context, R.color.ef_ink))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        tabMainZone = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            // 下内边距正好让出箭头区：两块地盘不重叠，点箭头不会切连点，点主区也不会展开
+            setPadding(0, 0, 0, dimen(R.dimen.console_tab_arrow_height))
+            addView(
+                tabCount,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                tabRunIcon,
+                LinearLayout.LayoutParams(sdp(14f), sdp(14f)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = sdp(2f)
+                }
+            )
         }
         tabChevron = ImageView(context).apply {
             setImageResource(R.drawable.ic_rail_expand)
             setColorFilter(Ef.color(context, R.color.ef_ink2))
+            // 同上：箭头区自己带 contentDescription，图标不必再念一遍
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        tabArrowZone = FrameLayout(context).apply {
+            // 一条细线把「切换」和「展开」分开：切角块里再分区，有线比靠留白好认
+            addView(
+                View(context).apply {
+                    setBackgroundColor(Ef.color(context, R.color.ef_rule))
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        Ef.dp(context, 1)
+                    ).apply { gravity = Gravity.TOP }
+                }
+            )
+            addView(
+                tabChevron,
+                FrameLayout.LayoutParams(sdp(14f), sdp(14f)).apply { gravity = Gravity.CENTER }
+            )
         }
         tabView.addView(
-            tabCount,
+            tabMainZone,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = sdp(9f)
-            }
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         )
         tabView.addView(
-            tabChevron,
+            tabArrowZone,
             FrameLayout.LayoutParams(
-                sdp(14f),
-                sdp(14f)
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-                bottomMargin = sdp(9f)
-            }
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dimen(R.dimen.console_tab_arrow_height)
+            ).apply { gravity = Gravity.BOTTOM }
         )
 
         // ---- 读数面板 ----
@@ -306,9 +361,30 @@ class ConsoleRail(
         closeCell.setContentDescription(context.getString(R.string.rail_desc_close))
         closeCell.setKind(RailCell.Kind.PLAIN)
 
+        // 收起态主区本身就是开关：运行时换成「暂停」视觉（信号黄实心块 + 墨色字，
+        // 和窄条「停止」格同一条规则），静止时是「播放」视觉。
+        // 状态仍然只来自 ConsoleState.running，这里不另存第二份。
+        tabRunIcon.setImageResource(
+            if (state.running) R.drawable.ic_overlay_pause else R.drawable.ic_overlay_play
+        )
+        tabMainZone.background = if (state.running) {
+            Ef.rectBackground(context, R.color.ef_signal, null)
+        } else {
+            null
+        }
+        // 黄底上一律用 ef_on_signal（两套主题都是 #161616 墨色，和 EfBlock primary 一致），
+        // 纸白底上才跟着主题取 ef_ink：计数字始终是墨色，不反白
+        val tabFg = Ef.color(context, if (state.running) R.color.ef_on_signal else R.color.ef_ink)
+        tabCount.setTextColor(tabFg)
+        tabRunIcon.setColorFilter(tabFg)
+        // 两个动作各自有话说，TalkBack 才分得清「点这里是停/开」和「点这里是展开」
+        tabMainZone.contentDescription = context.getString(
+            if (state.running) R.string.rail_collapsed_stop_desc else R.string.rail_collapsed_start_desc
+        )
+        tabArrowZone.contentDescription = context.getString(R.string.rail_collapsed_expand_desc)
+
         // 收起态箭头指向屏幕内侧
         tabChevron.scaleX = if (state.dockedRight) -1f else 1f
-        tabView.contentDescription = context.getString(R.string.rail_desc_expand)
 
         infoValues[R.string.rail_field_state]?.text = context.getString(
             if (state.running) R.string.overlay_state_running else R.string.overlay_state_idle
@@ -494,11 +570,11 @@ class ConsoleRail(
         fun railWidth(context: Context): Int =
             context.resources.getDimensionPixelSize(R.dimen.console_rail_width)
 
-        /** 收起标签宽度（px）。 */
+        /** 收起标签宽度（px）：手机 44dp / 平板 50dp / 大屏 55dp（可点区域不小于 44dp）。 */
         fun tabWidth(context: Context): Int =
             context.resources.getDimensionPixelSize(R.dimen.console_tab_width)
 
-        /** 收起标签高度（px）。 */
+        /** 收起标签高度（px）：手机 64dp / 平板 74dp / 大屏 78dp，其中下方箭头区占 console_tab_arrow_height。 */
         fun tabHeight(context: Context): Int =
             context.resources.getDimensionPixelSize(R.dimen.console_tab_height)
 

@@ -28,6 +28,13 @@ class PluginStepEditorActivity : AppCompatActivity() {
         const val EXTRA_SPEC_CLASS = "spec_class"
         const val EXTRA_PLUGIN_CONFIG = "plugin_config"
 
+        /**
+         * true 表示这次打开的是「插件设置」而不是「步骤设置」：
+         * 同一份 ScreenSpec 换个眉标与标题，保存后的提示也换成"插件设置已保存"。
+         * 数据通路完全一样（都在 EXTRA_PLUGIN_CONFIG 里来回），只是叫法不同。
+         */
+        const val EXTRA_SETTINGS_MODE = "settings_mode"
+
         private const val KEY_DEMO_NOTE = "note"
         private const val KEY_DEMO_DURATION = "duration"
         private const val KEY_DEMO_RATIO = "ratio"
@@ -108,15 +115,21 @@ class PluginStepEditorActivity : AppCompatActivity() {
             Ef.dp(this@PluginStepEditorActivity, 20),
             Ef.dp(this@PluginStepEditorActivity, 18)
         )
-        addView(Ef.eyebrow(this@PluginStepEditorActivity, getString(R.string.plugin_spec_eyebrow)).apply {
+        val eyebrow = if (isSettingsMode()) {
+            R.string.plugin_spec_eyebrow_settings
+        } else {
+            R.string.plugin_spec_eyebrow
+        }
+        addView(Ef.eyebrow(this@PluginStepEditorActivity, getString(eyebrow)).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         })
+        val titleRes = if (isSettingsMode()) R.string.plugin_spec_title_settings else R.string.plugin_spec_title
         addView(Ef.heading(
             this@PluginStepEditorActivity,
-            getString(R.string.plugin_spec_title),
+            getString(titleRes),
             22f
         ).apply {
             setTextColor(Ef.color(this@PluginStepEditorActivity, R.color.ef_command_bar_text))
@@ -157,16 +170,33 @@ class PluginStepEditorActivity : AppCompatActivity() {
     }
 
     private fun saveAndFinish() {
-        val json = runCatching { binder?.flush() ?: JSONObject() }
+        // 表单没建起来（spec 渲染失败）时绝不能拿一个空的 JSONObject 交差：
+        // 那会把插件上一次保存的设置整个冲掉，而用户以为自己只是"点了保存"
+        val current = binder
+        if (current == null) {
+            LogBus.warn("插件设置表单没有建立，这次保存已放弃")
+            Toast.makeText(this, R.string.plugin_spec_load_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val json = runCatching { current.flush() }
             .onFailure { t ->
                 LogBus.warn("保存插件设置失败：" + (t.message ?: t.javaClass.simpleName))
                 Toast.makeText(this, R.string.plugin_spec_load_failed, Toast.LENGTH_SHORT).show()
             }.getOrNull() ?: return
         val result = Intent().putExtra(EXTRA_PLUGIN_CONFIG, json.toString())
         setResult(RESULT_OK, result)
-        Toast.makeText(this, R.string.plugin_spec_saved, Toast.LENGTH_SHORT).show()
+        val savedText = if (isSettingsMode()) {
+            R.string.plugin_spec_settings_saved
+        } else {
+            R.string.plugin_spec_saved
+        }
+        Toast.makeText(this, savedText, Toast.LENGTH_SHORT).show()
         finish()
     }
+
+    /** 这次打开的是「插件设置」还是「步骤设置」。只影响文案，不影响数据通路。 */
+    private fun isSettingsMode(): Boolean =
+        intent?.getBooleanExtra(EXTRA_SETTINGS_MODE, false) == true
 
     /**
      * 从已装载插件里按类名找步骤类型并取 editorSpec。

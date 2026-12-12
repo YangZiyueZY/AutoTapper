@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  折叠态小标签（双区可点）的文案。
+  单独成文件是为了不和 values/strings.xml、strings_plugin_panel.xml 等共享文件互相覆盖。
+  默认资源本身就是中文，这里保持逐条对齐，方便以后加其他语言时只动这一份。
+-->
+<resources>
+    <!-- 主区（点位数 + 运行态图标）：单击切换连点，长按展开 -->
+    <string name="rail_collapsed_start_desc">开始连点，长按展开控制器</string>
+    <string name="rail_collapsed_stop_desc">停止连点</string>
+    <!-- 箭头区：单击展开 -->
+    <string name="rail_collapsed_expand_desc">展开控制器</string>
+    <!-- 折叠态点「开始」却起不来时的保底提示（TapScheduler 那边静默返回 false 的分支） -->
+    <string name="rail_collapsed_start_failed">连点没能启动：注入通道还没就绪，请检查无障碍服务或 Shizuku 授权</string>
+</resources>

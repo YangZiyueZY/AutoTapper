@@ -2,8 +2,10 @@
 <resources>
     <!-- 大屏 / 横屏档（可用宽度 >= 840dp）：在平板档基础上再放大一点，窄条与读数板依旧同比例。 -->
     <dimen name="console_rail_width">58dp</dimen>
-    <dimen name="console_tab_width">50dp</dimen>
-    <dimen name="console_tab_height">66dp</dimen>
+    <dimen name="console_tab_width">55dp</dimen>
+    <dimen name="console_tab_height">78dp</dimen>
+    <!-- 箭头区同比放大（55/44 ≈ 32/26），保持「主区两块、箭头一块」的观感 -->
+    <dimen name="console_tab_arrow_height">32dp</dimen>
     <dimen name="console_info_width">124dp</dimen>
     <dimen name="console_header_height">64dp</dimen>
     <dimen name="console_cell_height">52dp</dimen>

@@ -44,8 +44,9 @@ import kotlin.math.min
 
 /**
  * 悬浮控制台：一条贴边窄竖条 + 收起后的小标签 + 可展开的读数面板。
- * 宽高、边距与点位徽标直径全部读 dimens_console（values / values-sw600dp / values-w840dp）：
- * 手机档与改动前的 46 / 40×54 / 96 / 6 / 24dp 完全一致，平板与大屏按屏幕尺寸类等比放大。
+ * 宽高、边距与点位徽标直径全部读 dimens_console（values / values-w600dp / values-w840dp）：
+ * 手机档的窄条 / 读数板 / 徽标仍是 46 / 96 / 6 / 24dp，平板与大屏按屏幕尺寸类等比放大；
+ * 收起标签从 40×54 改成 44×64，因为折叠态现在是上下两个可点区（见下面的 setExpanded 与 TabZoneTouch）。
  *
  * 三扇窗口都在服务启动时各建一次，收起 / 展开只改透明度、位移和触摸开关，
  * 快速连点不会多出窗口（这是 v1.2 那个「展开多个控制器」问题的修法，必须保留）。
@@ -119,6 +120,11 @@ class OverlayService : Service() {
     private var dragStartY = 0
     private var dragActive = false
 
+    /** 折叠态主区是否按着：长按只在主区生效（箭头区按多久都只等抬手那一下）。 */
+    private var tabLongPressArmed = false
+    /** 本次手势已经被长按消费掉：抬手时不能再算一次单击，否则「长按展开」会顺手切一次连点。 */
+    private var tabLongPressFired = false
+
     private val touchSlop: Int
         get() = ViewConfiguration.get(this).scaledTouchSlop
 
@@ -127,44 +133,62 @@ class OverlayService : Service() {
         applyAlpha(animate = true)
     }
 
+    // ------------------------------------------------------------ 拖动（窄条与折叠标签共用）
+
+    private fun dragBegin(event: MotionEvent) {
+        wake()
+        dragDownRawX = event.rawX
+        dragDownRawY = event.rawY
+        dragStartY = anchorY.coerceAtLeast(0)
+        dragActive = false
+    }
+
+    /** @return 是否已经越过 touch slop 进入拖动。 */
+    private fun dragMove(event: MotionEvent): Boolean {
+        val dy = (event.rawY - dragDownRawY).toInt()
+        val dx = (event.rawX - dragDownRawX).toInt()
+        if (!dragActive && (abs(dy) > touchSlop || abs(dx) > touchSlop)) {
+            dragActive = true
+        }
+        if (dragActive) {
+            anchorY = (dragStartY + dy).coerceIn(0, maxAnchorY())
+            positionAll()
+        }
+        return dragActive
+    }
+
+    /** 松手后贴回最近的屏幕侧边；吸附逻辑与改动前完全一致。 */
+    private fun dragSettle(event: MotionEvent) {
+        val nextRight = event.rawX >= screenWidth / 2f
+        if (nextRight != dockedRight) {
+            dockedRight = nextRight
+            AutoTapperConfig.saveConsoleDock(this, dockedRight)
+        }
+        positionAll()
+        renderConsole()
+    }
+
+    /** 展开态窄条的拖动：松手不拖动就等于点了这一格（格子里自己带 onClick）。 */
     private val dragTouchListener = object : View.OnTouchListener {
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    wake()
-                    dragDownRawX = event.rawX
-                    dragDownRawY = event.rawY
-                    dragStartY = anchorY.coerceAtLeast(0)
-                    dragActive = false
+                    dragBegin(event)
                     return true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val dy = (event.rawY - dragDownRawY).toInt()
-                    val dx = (event.rawX - dragDownRawX).toInt()
-                    if (!dragActive && (abs(dy) > touchSlop || abs(dx) > touchSlop)) {
-                        dragActive = true
-                    }
-                    if (dragActive) {
-                        anchorY = (dragStartY + dy).coerceIn(0, maxAnchorY())
-                        positionAll()
-                    }
+                    dragMove(event)
                     return true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!dragActive) {
-                        view.performClick()
+                    if (dragActive) {
+                        dragSettle(event)
                     } else {
-                        // 松手后贴回最近的屏幕侧边
-                        val nextRight = event.rawX >= screenWidth / 2f
-                        if (nextRight != dockedRight) {
-                            dockedRight = nextRight
-                            AutoTapperConfig.saveConsoleDock(this@OverlayService, dockedRight)
-                        }
-                        positionAll()
-                        renderConsole()
+                        view.performClick()
                     }
+                    dragActive = false
                     wake()
                     return true
                 }
@@ -172,6 +196,72 @@ class OverlayService : Service() {
             return false
         }
     }
+
+    // ------------------------------------------------------------ 折叠标签：双区可点
+
+    /**
+     * 折叠标签一区的手势：按下就接管（拖动仍然照旧贴边），
+     * 抬手时只有「没越过 touch slop、也没被长按消费」才算一次单击。
+     * 单击具体做什么由这一区自己的 OnClickListener 决定（主区切换连点、箭头区展开），
+     * 于是 TalkBack 双击（performClick）走的是同一条路，不会绕开服务里的起停逻辑。
+     */
+    private inner class TabZoneTouch(private val longPressEnabled: Boolean) : View.OnTouchListener {
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragBegin(event)
+                    tabLongPressFired = false
+                    tabLongPressArmed = longPressEnabled
+                    if (longPressEnabled) {
+                        handler.postDelayed(tabLongPressRunnable, TAB_LONG_PRESS_MS)
+                    }
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    // 一旦开始拖动就撤掉长按：拖动中抬手既不该展开，也不该切换
+                    if (dragMove(event)) {
+                        cancelTabLongPress()
+                    }
+                    return true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    cancelTabLongPress()
+                    val consumedByLongPress = tabLongPressFired
+                    tabLongPressFired = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (dragActive) {
+                            dragSettle(event)
+                        } else if (!consumedByLongPress) {
+                            view.performClick()
+                        }
+                    }
+                    dragActive = false
+                    wake()
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    /** 长按到点就直接展开：到点就动比「按住不放、松手才展开」更容易看出按对了。 */
+    private val tabLongPressRunnable = Runnable {
+        if (tabLongPressArmed && !dragActive) {
+            tabLongPressFired = true
+            wake()
+            setExpanded(true)
+        }
+    }
+
+    private fun cancelTabLongPress() {
+        tabLongPressArmed = false
+        handler.removeCallbacks(tabLongPressRunnable)
+    }
+
+    private val tabMainTouchListener = TabZoneTouch(longPressEnabled = true)
+    private val tabArrowTouchListener = TabZoneTouch(longPressEnabled = false)
 
     private val consoleActions = object : ConsoleActions {
         override fun onPrimaryToggle() {
@@ -381,9 +471,22 @@ class OverlayService : Service() {
                 floatParams(tabWidth(), tabHeight())
             )
             it.alpha = 0f
-            it.setOnTouchListener(dragTouchListener)
-            it.setOnClickListener { wake(); setExpanded(true) }
             setTouchable(it, false)
+        }
+        // 折叠标签的两个可点区：主区单击 = 直接起停连点（复用窄条「开始/停止」格的同一条
+        // consoleActions.onPrimaryToggle，不另写一套起停逻辑），长按 = 展开；
+        // 箭头区单击 = 展开（保持「点箭头就展开」的老习惯）。
+        // 触摸监听挂在区上而不是整块 tabView 上：单击 / 长按 / 拖动必须一起判，挂在整块上就分不出点的是哪一区。
+        created.tabMainZone.also {
+            it.setOnTouchListener(tabMainTouchListener)
+            it.setOnClickListener { consoleActions.onPrimaryToggle() }
+        }
+        created.tabArrowZone.also {
+            it.setOnTouchListener(tabArrowTouchListener)
+            it.setOnClickListener {
+                wake()
+                setExpanded(true)
+            }
         }
         infoView = created.infoView.also {
             windowManager.addView(
@@ -834,8 +937,20 @@ class OverlayService : Service() {
             TapScheduler.stop(this)
             return
         }
-        TapScheduler.start(this)
+        // 折叠态主区与展开态「开始」格共用这一条路径。
+        // TapScheduler.start 对「无障碍没启用 / Shizuku 没装没跑没授权 / 没有规则 / 规则没步骤」
+        // 都已经自己弹过提示；它唯一静默返回 false 的分支是 Shizuku 前台服务没起来
+        // （那边 runCatching 把异常吞了）。这里只补这一个洞，免得折叠标签上点一下毫无反应。
+        val started = TapScheduler.start(this)
+        if (!started && isShizukuChannelReady()) {
+            toast(R.string.rail_collapsed_start_failed)
+        }
     }
+
+    /** Shizuku 通道「看起来就绪」：start 失败时用它判断该不该补一句提示，避免和 TapScheduler 的提示重复。 */
+    private fun isShizukuChannelReady(): Boolean =
+        AutoTapperConfig.getTapMode(this) == AutoTapperConfig.TAP_MODE_SHIZUKU &&
+            ShizukuManager.state(this) == ShizukuManager.State.READY
 
     // ------------------------------------------------------------ 点位徽标
 
@@ -1623,6 +1738,9 @@ class OverlayService : Service() {
         private const val ALPHA_MS = 220L
         private const val DIM_DELAY_MS = 4_000L
         private const val DIM_ALPHA_FLOOR = 0.32f
+
+        /** 折叠标签主区的长按阈值：350ms 起算，且期间不能有拖动。 */
+        private const val TAB_LONG_PRESS_MS = 350L
 
         private val SNAP = PathInterpolator(0.16f, 1f, 0.3f, 1f)
         private val MECH = PathInterpolator(0.7f, 0f, 0.2f, 1f)

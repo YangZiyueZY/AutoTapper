@@ -2,12 +2,18 @@
 <resources>
     <!--
       悬浮控制器（侧边窄条 / 收起标签 / 读数板 / 点位徽标）的尺寸。
-      手机档就是原先写死在 ConsoleRail.kt、OverlayService.kt 里的那组数值，必须保持一致；
-      平板与大屏只在 values-sw600dp / values-w840dp 里整体放大，比例和观感不变。
+      手机档的窄条、读数板、徽标就是原先写死在 ConsoleRail.kt、OverlayService.kt 里的那组数值，必须保持一致；
+      平板与大屏只在 values-w600dp / values-w840dp 里整体放大，比例和观感不变。
+
+      收起标签从 40x54 改成 44x64（这一档只有它变了）：
+      折叠态现在是上下两个可点区（主区切换连点 / 下方箭头区展开），
+      44dp 宽是「可点区域不小于 44dp」的下限，64dp 高才装得下主区（点位数 + 运行态图标）和 26dp 的箭头区。
     -->
     <dimen name="console_rail_width">46dp</dimen>
-    <dimen name="console_tab_width">40dp</dimen>
-    <dimen name="console_tab_height">54dp</dimen>
+    <dimen name="console_tab_width">44dp</dimen>
+    <dimen name="console_tab_height">64dp</dimen>
+    <!-- 折叠标签下方箭头区的高度：主区高度 = 标签高 - 这一条，两区不重叠 -->
+    <dimen name="console_tab_arrow_height">26dp</dimen>
     <dimen name="console_info_width">96dp</dimen>
     <dimen name="console_header_height">54dp</dimen>
     <dimen name="console_cell_height">42dp</dimen>

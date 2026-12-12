@@ -35,7 +35,7 @@
     <string name="pp_preparing">正在读取已安装的插件，稍等一下。</string>
     <string name="pp_empty_available">仓库里还没有可安装的插件。</string>
     <string name="pp_empty_updates">已安装的插件都已是最新版本。</string>
-    <string name="pp_unsigned_disabled">先在设置里打开「允许未签名插件」。当前版本还没有设置界面，可以先用仓库安装插件。</string>
+    <string name="pp_unsigned_disabled">先在设置里打开「允许安装未签名插件」，再回来装这个文件。</string>
     <string name="pp_unsigned_denied_title">本地安装未打开</string>
     <string name="pp_uninstall_title">卸载「%1$s」</string>
     <string name="pp_uninstall_body">卸载会删掉插件文件、这个插件的全部配置，规则里它的步骤也会一并消失。确定卸载吗？</string>
@@ -61,6 +61,16 @@
     <string name="pp_row_index">No.%1$02d</string>
     <string name="pp_state_not_installed">未安装</string>
     <string name="pp_source_repo_pending">从仓库安装时会校验 SHA-256</string>
-    <string name="pp_preview_spec">预览设置页</string>
-    <string name="pp_preview_failed">打不开设置页预览</string>
+    <!-- 装好之后的两条出路：拿到规则里用、改插件自己的设置 -->
+    <string name="pp_action_use">在规则里使用这个插件</string>
+    <string name="pp_action_settings">插件设置</string>
+    <string name="pp_settings_hint">这里的设置会存进插件自己的配置，新建步骤时作为默认值；已有的步骤不受影响。</string>
+    <string name="pp_need_enable">插件已停用，先在「启用」里打开它。</string>
+    <string name="pp_use_load_error">插件装载失败，暂时用不了：%1$s</string>
+    <string name="pp_use_no_step_types">这个插件没有提供步骤类型，既加不到规则里，也没有设置页。</string>
+    <string name="pp_use_blocked_title">暂时用不了</string>
+    <string name="pp_use_open_failed">打不开规则页。</string>
+    <string name="pp_settings_open_failed">打不开插件设置页。</string>
+    <string name="pp_settings_saved">插件设置已保存。</string>
+    <string name="pp_settings_save_failed">保存插件设置失败，请稍后再试。</string>
 </resources>

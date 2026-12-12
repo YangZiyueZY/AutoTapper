@@ -7,6 +7,8 @@
     <!-- 插件步骤编辑器：简体中文（默认 values 里是英文） -->
     <string name="plugin_spec_eyebrow">// STEP</string>
     <string name="plugin_spec_title">步骤设置</string>
+    <string name="plugin_spec_eyebrow_settings">// PLUGIN SETTINGS</string>
+    <string name="plugin_spec_title_settings">插件设置</string>
     <string name="plugin_spec_empty">这个插件没有提供任何设置项</string>
     <string name="plugin_spec_save">保存</string>
     <string name="plugin_spec_cancel">取消</string>
@@ -22,5 +24,6 @@
     <string name="plugin_spec_delete_row">删除</string>
     <string name="plugin_spec_step_hint">第几步（从 1 开始）</string>
     <string name="plugin_spec_saved">步骤设置已保存</string>
+    <string name="plugin_spec_settings_saved">插件设置已保存</string>
     <string name="plugin_spec_load_failed">无法加载插件设置</string>
 </resources>

@@ -455,6 +455,77 @@ class PluginManager private constructor(appContext: Context) {
     }
 
     // -----------------------------------------------------------------------
+    // 动作：插件设置（插件私有 prefs 里的 "settings" 键）
+    // -----------------------------------------------------------------------
+
+    /**
+     * 读插件设置。
+     *
+     * 主线程可调：只碰一个几百字节的 prefs 键，读不到 / 不是合法 JSON / 插件 id 为空
+     * 都返回空对象，绝不抛异常——界面拿到的永远是"一份能用的配置"。
+     *
+     * 键名 [KEY_PLUGIN_SETTINGS] 与 prefs 名（[pluginPrefsName]）是和插件共享的契约：
+     * 插件在自己 [com.example.autotapper.plugin.PluginContext.prefs] 里看到的同一个键，
+     * 就是这里写进去的那份。
+     */
+    fun settingsOf(id: String): JSONObject {
+        val key = id.trim()
+        if (key.isEmpty()) {
+            return JSONObject()
+        }
+        val raw = runCatching { pluginPrefs(key).getString(KEY_PLUGIN_SETTINGS, null) }
+            .onFailure { LogBus.warn("读取插件 " + key + " 的设置失败：" + describe(it)) }
+            .getOrNull()
+        if (raw.isNullOrBlank()) {
+            return JSONObject()
+        }
+        return runCatching { JSONObject(raw) }.getOrElse { t ->
+            LogBus.warn("插件 " + key + " 的设置不是合法 JSON，按空设置处理：" + describe(t))
+            JSONObject()
+        }
+    }
+
+    /**
+     * 存插件设置。写盘在内部 IO 协程里跑，失败只记 LogBus，不把异常抛给界面。
+     *
+     * @param onDone 真实写入结果，主线程回调；传 null 表示调用方不关心
+     * @return 是否已经排队写入。只有插件 id 为空时返回 false（此时不会有任何写入）
+     */
+    fun saveSettings(
+        id: String,
+        settings: JSONObject,
+        onDone: ((Boolean) -> Unit)? = null
+    ): Boolean {
+        val key = id.trim()
+        if (key.isEmpty()) {
+            LogBus.error("保存插件设置失败：插件 id 为空")
+            onDone?.let { cb -> mainHandler.post { runCatching { cb(false) } } }
+            return false
+        }
+        val text = runCatching { settings.toString() }.getOrElse { t ->
+            LogBus.warn("插件 " + key + " 的设置序列化失败：" + describe(t))
+            "{}"
+        }
+        scope.launch {
+            // commit() 而不是 apply()：调用方要一个"到底写没写进去"的答案，
+            // 而且插件下一次执行步骤时可能立刻读这个键，不能再等一次异步刷盘
+            val ok = try {
+                pluginPrefs(key).edit().putString(KEY_PLUGIN_SETTINGS, text).commit()
+            } catch (t: Throwable) {
+                LogBus.warn("保存插件 " + key + " 的设置失败：" + describe(t))
+                false
+            }
+            if (ok) {
+                LogBus.info("插件 " + key + " 的设置已保存")
+            } else {
+                LogBus.warn("保存插件 " + key + " 的设置失败：写盘没有成功")
+            }
+            onDone?.let { cb -> mainHandler.post { runCatching { cb(ok) } } }
+        }
+        return true
+    }
+
+    // -----------------------------------------------------------------------
     // 索引同步实现（全部在 IO 协程里跑）
     // -----------------------------------------------------------------------
 
@@ -891,7 +962,7 @@ class PluginManager private constructor(appContext: Context) {
         InstalledStore.remove(app, id)
         // 插件配置跟着插件走：不清掉的话，同名插件重装会读到上一次的脏配置
         runCatching {
-            app.getSharedPreferences(pluginPrefsName(id), Context.MODE_PRIVATE).edit().clear().apply()
+            pluginPrefs(id).edit().clear().apply()
         }.onFailure { LogBus.warn("清理插件 " + id + " 的配置失败：" + describe(it)) }
         snapshots.remove(id)
         loadErrors.remove(id)
@@ -1114,8 +1185,11 @@ class PluginManager private constructor(appContext: Context) {
     /**
      * 插件配置的 prefs 名，必须与 PluginHostContext 的规则完全一致（契约第 3 节），
      * 否则卸载时清不掉插件自己的配置。
+     *
+     * internal 而不是 public：只有本模块（宿主自己的 [settingsOf] / [saveSettings]、卸载清理）
+     * 需要这个命名，插件侧看到的是 PluginContext.prefs，不需要知道名字怎么拼。
      */
-    private fun pluginPrefsName(id: String): String {
+    internal fun pluginPrefsName(id: String): String {
         val safe = id.map { ch ->
             val keep = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') ||
                 ch == '.' || ch == '_' || ch == '-'
@@ -1123,6 +1197,13 @@ class PluginManager private constructor(appContext: Context) {
         }.joinToString("")
         return if (safe.isEmpty()) "plugin_unknown" else "plugin_" + safe
     }
+
+    /**
+     * 某个插件的私有 prefs 句柄。命名规则与 PluginHostContext 完全一致，
+     * 所以宿主在这里写的键，插件在自己的 PluginContext.prefs 里读到的是同一份。
+     */
+    internal fun pluginPrefs(id: String): SharedPreferences =
+        app.getSharedPreferences(pluginPrefsName(id.trim()), Context.MODE_PRIVATE)
 
     /** 异常转一句人话：避免界面看到 "java.lang.RuntimeException" 这种无信息量的文案。 */
     private fun describe(t: Throwable): String {
@@ -1138,6 +1219,12 @@ class PluginManager private constructor(appContext: Context) {
         private const val KEY_REPO_ETAG_PREFIX = "plugin_repo_etag_"
         private const val KEY_MIRROR = "plugin_mirror"
         private const val KEY_ALLOW_UNSIGNED = "plugin_allow_unsigned"
+
+        /**
+         * 插件设置存放在插件私有 prefs 的这个键上。
+         * 插件自己也读同一个名字（契约第 3 节），所以这是跨边界常量，改动要两边一起改。
+         */
+        private const val KEY_PLUGIN_SETTINGS = "settings"
 
         /** 插件 jar 内自描述清单的路径（构建时由 plugin.json 打进 jar）。 */
         private const val ENTRY_JSON_PATH = "META-INF/autotapper/plugin.json"

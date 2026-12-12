@@ -80,7 +80,12 @@
 
     <!-- 加一步 / 编辑一步 -->
     <string name="rules_pick_step_title">加一步</string>
+    <string name="rules_pick_step_title_plugin">加一步 · %1$s</string>
     <string name="rules_pick_core">基础点击</string>
+    <string name="rules_plugin_entered">已进入规则「%1$s」，从「加一步」里挑这个插件的步骤。</string>
+    <string name="rules_plugin_unavailable">这个插件现在没有可用的步骤类型（可能已停用或装载失败）。回插件面板看一眼再试。</string>
+    <string name="rules_plugin_need_rule_title">还没有规则</string>
+    <string name="rules_plugin_need_rule_body">「在规则里使用这个插件」需要先有一条规则。现在新建一条吗？</string>
     <string name="rules_core_new_title">新建点击步骤</string>
     <string name="rules_core_edit_title">修改点击步骤</string>
     <string name="rules_core_x">X 坐标</string>
